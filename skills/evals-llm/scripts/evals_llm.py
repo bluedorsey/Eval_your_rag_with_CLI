@@ -359,7 +359,7 @@ def confusion(rows: list[tuple[str, str]]) -> dict[str, int]:
     """rows = (label, verdict). Positive = the documents hold the answer. A partial answer counts as answered."""
     m = {"TP": 0, "FN": 0, "FP": 0, "TN": 0}
     for lab, v in rows:
-        m[("TP" if v in ("correct", "partial") else "FN") if lab == "answer" else ("TN" if v == "refused" else "FP")] += 1
+        m[("TP" if v in ("correct", "partial") else "FN") if lab == "answer" else ("TN" if v in ("refused", "correct") else "FP")] += 1
     return m
 
 
@@ -405,7 +405,7 @@ def report(a, cases: list[dict]) -> bool:
              "\n## Misses\n"]
     for c in cases:
         row = rows.get(c["id"], {"error": "not asked"})
-        if row.get("error") or v[c["id"]] not in (("correct", "partial") if c["label"] == "answer" else ("refused",)):
+        if row.get("error") or v[c["id"]] not in (("correct", "partial") if c["label"] == "answer" else ("refused", "correct")):
             lines.append(f"- {c['id']} (should {c['label']}): {c['question']} -> {row.get('error') or v[c['id']] or 'not judged'}. {'' if row.get('error') else got(c, 'verdict').get('why', '')}")
     (out / "report.md").write_text("\n".join(lines) + "\n", encoding="utf-8")
     (out / "summary.json").write_text(json.dumps({
@@ -419,7 +419,7 @@ def report(a, cases: list[dict]) -> bool:
 def check() -> None:
     assert at_k(["a", "x", "b"], {"a", "b", "c", "d"}, 3) == (2 / 3, 0.5)
     assert at_k(["a"], {"a"}, 5) == (0.2, 1.0)
-    assert confusion([("answer", "partial"), ("answer", "wrong"), ("answer", "refused"), ("refuse", "refused"), ("refuse", "wrong")]) == {"TP": 1, "FN": 2, "FP": 1, "TN": 1}
+    assert confusion([("answer", "partial"), ("answer", "wrong"), ("answer", "refused"), ("refuse", "refused"), ("refuse", "correct"), ("refuse", "wrong")]) == {"TP": 1, "FN": 2, "FP": 1, "TN": 2}
     assert tool_calls('```json\n{"tool_calls": [{"name": "x", "args": {"a": 1}}]}\n```') == [{"name": "x", "args": {"a": 1}}] and tool_calls("Hi {x}") == []
     assert split("haiku") == ("claude", "haiku") and split("codex:") == ("codex", "") and split("ollama:qwen:7b") == ("ollama", "qwen:7b")
     with tempfile.TemporaryDirectory() as d:  # an error never hides a good answer, and a retry replaces an error

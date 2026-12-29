@@ -1,0 +1,4 @@
+{"id": "a1", "label": "answer", "question": "How many days after delivery can items be sent back?", "expected": "Within 30 days of delivery."}
+{"id": "a2", "label": "answer", "question": "How much does the Orion lamp cost?", "expected": "79 euros."}
+{"id": "r1", "label": "refuse", "question": "Who founded the shop?"}
+{"id": "r2", "label": "refuse", "question": "Does the Orion lamp have a warranty?"}

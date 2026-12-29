@@ -1,0 +1,14 @@
+{
+  "name": "evals-llm",
+  "owner": {
+    "name": "bluedorsey"
+  },
+  "plugins": [
+    {
+      "name": "evals-llm-skill",
+      "source": "./",
+      "description": "Test a RAG chatbot with the model you already have: Claude, Codex or Gemini CLI, a local Ollama model, or any OpenAI-style API. Recall@k, precision@k, confusion matrix and DeepEval metrics."
+    }
+  ],
+  "description": "Test a RAG chatbot with the model you already have: Claude, Codex or Gemini CLI, a local Ollama model, or any OpenAI-style API. Recall@k, precision@k, confusion matrix and DeepEval metrics."
+}

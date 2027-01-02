@@ -187,7 +187,10 @@ DeepEval scores run from 0 to 1, and higher is better.
 <details>
 <summary><b>Where does my data go?</b></summary>
 
-Your questions, documents and answers are sent to the judge model you choose. With `ollama:` they stay on your computer.
+Your questions, documents and answers are sent to the judge model you choose. With a local `ollama:` model they stay on your computer, as long as your app and `EVALS_APP_MODEL` are local too.
+
+The results folder (`eval_out`) keeps a copy of them. A folder the tool creates is ignored by git. For one made by an earlier
+version, add it to your `.gitignore`.
 </details>
 
 <details>

@@ -16,6 +16,7 @@ import tempfile
 import threading
 import time
 import urllib.error
+import urllib.parse
 import urllib.request
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
@@ -46,6 +47,14 @@ class ModelError(RuntimeError):
     def __init__(self, message: str, wait: float = 0):
         super().__init__(message)
         self.wait = wait  # seconds the provider asked us to wait
+
+
+def redact(text: str) -> str:
+    """Error messages end up in the result files: take keys and passwords out of them."""
+    for name, value in os.environ.items():
+        if len(value) >= 8 and re.search(r"(KEY|TOKEN|SECRET|PASSWORD)$", name, re.I):
+            text = text.replace(value, "***")
+    return re.sub(r"(://[^/\s:@]*:)[^/\s@]+@", r"\1***@", text)  # the password in scheme://user:password@host
 
 
 def complete(system: str, prompt: str, model: str = "claude:haiku", tools: list[dict] | None = None) -> tuple[str, dict]:
@@ -113,13 +122,36 @@ def _codex(system: str, prompt: str, name: str) -> tuple[str, dict]:
         return out.read_text(encoding="utf-8"), {}
 
 
+# Plan mode still lets Gemini read files, search the web and use trusted MCP servers, so every tool is denied.
+GEMINI_POLICY = '[[rule]]\ntoolName = "*"\ndecision = "deny"\npriority = 999\n'
+
+
 def _gemini(system: str, prompt: str, name: str) -> tuple[str, dict]:
     with tempfile.TemporaryDirectory() as d:
+        policy = Path(d) / "deny.toml"
+        policy.write_text(GEMINI_POLICY, encoding="utf-8")
         out = json.loads(_run(["gemini", *(["--model", name] if name else []), "--skip-trust", "--approval-mode", "plan", "--extensions", "none",
+                               "--policy", str(policy), "--allowed-mcp-server-names", "none",
                                "--output-format", "json", "--prompt", "Reply directly, without using any tools."], f"{system}\n\n{prompt}", d))
     if out.get("error"):
         raise ModelError(f"gemini CLI: {str(out['error'])[:300]}")
     return out["response"], {}
+
+
+class _NoRedirect(urllib.request.HTTPRedirectHandler):
+    """urllib would send the Authorization header on to whatever address a redirect names."""
+
+    def redirect_request(self, *args):
+        return None
+
+
+def _opener(url: str, key: str) -> urllib.request.OpenerDirector:
+    parts = urllib.parse.urlsplit(url)
+    local = parts.hostname in ("localhost", "127.0.0.1", "::1")
+    if key and parts.scheme != "https" and not local:
+        raise ModelError("the API address must start with https://, or the key would be sent unencrypted")
+    # a local model is reached directly: through HTTP_PROXY the documents would leave this computer
+    return urllib.request.build_opener(_NoRedirect, *([urllib.request.ProxyHandler({})] if local else []))
 
 
 def _api(provider: str, system: str, prompt: str, name: str) -> tuple[str, dict]:
@@ -132,12 +164,13 @@ def _api(provider: str, system: str, prompt: str, name: str) -> tuple[str, dict]
     body = {"model": name, "messages": [{"role": "system", "content": system}, {"role": "user", "content": prompt}]}
     request = urllib.request.Request(f"{base.rstrip('/')}/chat/completions", json.dumps(body).encode(), {
         "Content-Type": "application/json", "User-Agent": "evals-llm", **({"Authorization": f"Bearer {key}"} if key else {})})
+    opener = _opener(request.full_url, key)
     try:
-        with urllib.request.urlopen(request, timeout=TIMEOUT_S) as r:
+        with opener.open(request, timeout=TIMEOUT_S) as r:
             out = json.loads(r.read())
     except urllib.error.HTTPError as e:
         wait = e.headers.get("Retry-After") or ""
-        raise ModelError(f"{provider} HTTP {e.code}: {e.read()[:200].decode(errors='replace')}",
+        raise ModelError(f"{provider} HTTP {e.code}: {redact(e.read().decode(errors='replace'))[:200]}",
                          float(wait) if wait.replace(".", "", 1).isdigit() else 20 if e.code == 429 else 0) from None
     except OSError as e:
         raise ModelError(f"{provider}: {e}") from None
@@ -219,6 +252,14 @@ def latest(out: Path, cases: list[dict]) -> dict[str, dict]:
     return rows
 
 
+def make_out(path: str) -> None:
+    """The results hold the questions, documents and answers, so a new results folder is kept out of git."""
+    out = Path(path)
+    out.mkdir(parents=True, exist_ok=True)
+    if not any(out.iterdir()):  # never in a folder with other files: "*" would hide them too
+        (out / ".gitignore").write_text("*\n", encoding="utf-8")
+
+
 # ---- steps -----------------------------------------------------------------------------------------------------------
 
 def ask(a, cases: list[dict]) -> None:
@@ -237,7 +278,7 @@ def ask(a, cases: list[dict]) -> None:
             got = adapter.ask(c["question"])
             row.update(answer=str(got["answer"]), retrieved=[{"id": str(x["id"]), "text": x["text"]} for x in got.get("retrieved", [])])
         except Exception as e:  # one failure must not lose the run; it is reported as an error, never as a pass
-            row["error"] = f"{type(e).__name__}: {e}"[:300]
+            row["error"] = redact(f"{type(e).__name__}: {e}")[:300]
         append(out / "answers.jsonl", {**row, "ms": round((time.perf_counter() - t0) * 1000)})
         print(c["id"], c["label"], (row.get("answer") or row.get("error") or "")[:110].replace("\n", " "), flush=True)
 
@@ -337,7 +378,7 @@ def judge(a, cases: list[dict]) -> None:
         try:
             result = fn()
         except Exception as e:
-            result = {"error": f"{type(e).__name__}: {e}"[:300]}
+            result = {"error": redact(f"{type(e).__name__}: {e}")[:300]}
             failed.append(result["error"])
         with lock:
             append(out / "judged.jsonl", {"id": r["id"], "key": key(r), "what": what, "judge": model, **result})
@@ -426,6 +467,19 @@ def check() -> None:
         for row in ({"id": "1", "question": "q", "error": "e"}, {"id": "1", "question": "q", "answer": "a", "retrieved": []}, {"id": "1", "question": "q", "error": "e"}):
             append(Path(d) / "answers.jsonl", row)
         assert latest(Path(d), [{"id": "1", "question": "q"}])["1"].get("answer") == "a"
+        make_out(d)  # a folder that already has files is left alone
+        assert not (Path(d) / ".gitignore").exists()
+        make_out(str(Path(d) / "new"))
+        assert (Path(d) / "new" / ".gitignore").read_text() == "*\n"
+    os.environ["CHECK_API_KEY"] = "sk-check-123456"
+    assert redact("bad key sk-check-123456 at postgres://u:pw@host/db") == "bad key *** at postgres://u:***@host/db"
+    del os.environ["CHECK_API_KEY"]
+    assert _NoRedirect().redirect_request(None, None, 302, "", {}, "https://other") is None
+    try:
+        _opener("http://example.com/v1", "k")
+        raise AssertionError("a key went over http")
+    except ModelError:
+        pass
     print("ok")
 
 
@@ -445,7 +499,7 @@ if __name__ == "__main__":
     else:
         split(args.judge)  # a wrong name stops here, not after every question was asked
         found = load_cases(args.cases)
-        Path(args.out).mkdir(parents=True, exist_ok=True)
+        make_out(args.out)
         for step in (ask, judge, report):
             if args.step in ("all", step.__name__) and step(args, found) is False:
                 sys.exit("\nIncomplete: some questions failed or were not judged. Run the same command again to finish them.")
